@@ -1,0 +1,164 @@
+From ff26c67a75f71a45bf540189c3575c3f8a554c85 Mon Sep 17 00:00:00 2001
+From: Kyle Mason <masonkr@gmail.com>
+Date: Thu, 20 Aug 2026 18:55:56 -0400
+Subject: [PATCH] drivers/tripplite-hid.c: recover output power reading,
+ published as 0.0
+
+Two defects combined to make ups.power read a constant 0.0 on the tested
+Tripp Lite SMART1500LCD (09ae:2012) under real load.
+
+First, the HID ActivePower usages were mapped to ups.power.
+docs/nut-names.txt defines ups.power as apparent power (VA) and
+ups.realpower as real power (W), so the subdriver published a watts
+reading under a VA variable name and never published ups.realpower at
+all. The cps-hid and mge-hid subdrivers already map ActivePower to
+ups.realpower.
+
+Second, that unit declares its ActivePower item with the HID PDC unit
+for watts/VA (0x0000D121) but leaves the Unit Exponent at 0, while the
+report already carries a plain integer in watts. NUT's HIDUnits table
+normalizes that unit against an exponent of 7, so get_unit_expo()
+computes 0 - 7 and scales the value by 1e-7. A genuine 520 W reading
+arrives as raw 0x0208 and is published as 5.2e-05, which the "%.1f"
+format renders as a confident "0.0".
+
+Map both ActivePower usages to ups.realpower, map ups.power to the
+corresponding ApparentPower usages, add ups.realpower.nominal from
+UPS.Flow.ConfigActivePower, and add tripplite_fix_report_desc() to
+supply the omitted exponent.
+
+The descriptor repair is limited to the ActivePower item, matching on
+Unit == 0x0000D121 && UnitExp == 0. No Tripp Lite descriptor is known to
+expose an ApparentPower item, so repairing that usage would be
+speculative; it remains a mapping target only. A conformant descriptor
+is untouched, and disable_fix_report_desc is honored.
+
+Also add ApparentPower to docs/nut.dict, since the NEWS entry names it.
+
+Verified on a SMART1500LCD (09ae:2012): ups.realpower now reads 512.0 at
+ups.load 56, consistent with the unit's 900 W rating.
+
+Signed-off-by: Kyle Mason <masonkr@gmail.com>
+(backported from commit 1be2ec44d75b61bd8f94b1105b72b4f9f77236c4)
+Backport to v2.8.5: drop the NEWS.adoc and docs/nut.dict hunks; drop the
+trailing NULL in tripplite_subdriver, since subdriver_t in 2.8.5 has no
+member after fix_report_desc; version string is
+"TrippLite HID 0.85+1be2ec44d7" so the backport is visible at runtime.
+---
+ drivers/tripplite-hid.c | 84 +++++++++++++++++++++++++++++++++++++++--
+ 1 file changed, 80 insertions(+), 4 deletions(-)
+
+diff --git a/drivers/tripplite-hid.c b/drivers/tripplite-hid.c
+index ee5f41f8b..64f2e2bb2 100644
+--- a/drivers/tripplite-hid.c
++++ b/drivers/tripplite-hid.c
+@@ -29,7 +29,12 @@
+ #include "tripplite-hid.h"
+ #include "usb-common.h"
+ 
+-#define TRIPPLITE_HID_VERSION "TrippLite HID 0.85"
++#define TRIPPLITE_HID_VERSION "TrippLite HID 0.85+1be2ec44d7"
++
++/* HID PDC unit for watts / VA, and the Unit Exponent NUT's HIDUnits table
++ * (drivers/libhid.c) expects it to be declared with. */
++#define TRIPPLITE_HID_POWER_UNIT	0x0000D121L
++#define TRIPPLITE_HID_POWER_UNIT_EXPO	7
+ /* FIXME: experimental flag to be put in upsdrv_info */
+ 
+ 
+@@ -375,8 +380,11 @@ static hid_info_t tripplite_hid2nut[] = {
+ 	{ "ups.test.result", 0, 0, "UPS.BatterySystem.Test", NULL, "%s", 0, test_read_info },
+ 	{ "ups.beeper.status", 0, 0, "UPS.PowerSummary.AudibleAlarmControl", NULL, "%s", 0, beeper_info },
+ 	{ "ups.power.nominal", 0, 0, "UPS.Flow.ConfigApparentPower", NULL, "%.0f", HU_FLAG_STATIC, NULL },
+-	{ "ups.power", 0, 0, "UPS.OutletSystem.Outlet.ActivePower", NULL, "%.1f", 0, NULL },
+-	{ "ups.power", 0, 0, "UPS.PowerConverter.Output.ActivePower", NULL, "%.1f", 0, NULL },
++	{ "ups.power", 0, 0, "UPS.OutletSystem.Outlet.ApparentPower", NULL, "%.1f", 0, NULL },
++	{ "ups.power", 0, 0, "UPS.PowerConverter.Output.ApparentPower", NULL, "%.1f", 0, NULL },
++	{ "ups.realpower.nominal", 0, 0, "UPS.Flow.ConfigActivePower", NULL, "%.0f", HU_FLAG_STATIC, NULL },
++	{ "ups.realpower", 0, 0, "UPS.OutletSystem.Outlet.ActivePower", NULL, "%.1f", 0, NULL },
++	{ "ups.realpower", 0, 0, "UPS.PowerConverter.Output.ActivePower", NULL, "%.1f", 0, NULL },
+ 	{ "ups.load", 0, 0, "UPS.OutletSystem.Outlet.PercentLoad", NULL, "%.0f", 0, NULL },
+ 	/* FIXME: what is the conversion format for this one?
+ 	 * Example on HP T1500 G3
+@@ -556,6 +564,74 @@ static int tripplite_claim(HIDDevice_t *hd) {
+ 	}
+ }
+ 
++/* The tested Tripp Lite SMART1500LCD (09ae:2012) declares its ActivePower item
++ * with the HID PDC unit for watts / VA (0x0000D121) but leaves the Unit
++ * Exponent at 0, while the report already carries a plain integer expressed in
++ * watts. NUT's HIDUnits table (see get_unit_expo() in drivers/libhid.c)
++ * normalizes that unit against an exponent of 7, so it computes 0 - 7 = -7 and
++ * scales the reading by 1e-7: a genuine 520 W reading arrives as raw 0x0208 and
++ * is published as 5.2e-05, which the "%.1f" format then renders as "0.0".
++ *
++ * Supply the exponent this firmware omits. Items that declare a different unit,
++ * or that already declare UnitExp = 7, are left alone, so this is inert on
++ * descriptors that are correct. */
++static int tripplite_fix_report_desc(HIDDevice_t *pDev, HIDDesc_t *pDesc_arg) {
++	size_t	i;
++	int	retval = 0;
++
++	if (disable_fix_report_desc) {
++		upsdebugx(3,
++			"NOT attempting Report Descriptor fix for UPS: "
++			"Vendor: %04x, Product: %04x "
++			"(got disable_fix_report_desc in config)",
++			(unsigned int)pDev->VendorID,
++			(unsigned int)pDev->ProductID);
++		return 0;
++	}
++
++	for (i = 0; i < pDesc_arg->nitems; i++) {
++		HIDData_t	*pData = &pDesc_arg->item[i];
++		HIDNode_t	usage;
++
++		if (pData->Path.Size == 0)
++			continue;
++
++		usage = pData->Path.Node[pData->Path.Size - 1];
++		if (usage != USAGE_POW_ACTIVE_POWER)
++			continue;
++
++		/* HID PDC 3.2.3: watts and VA use unit 0x0000D121, which NUT
++		 * normalizes against exponent 7. The tested firmware declares
++		 * that unit with UnitExp 0, which is demonstrably wrong on this
++		 * device; match only that combination. */
++		if (pData->Unit != TRIPPLITE_HID_POWER_UNIT
++		 || pData->UnitExp != 0)
++			continue;
++
++		upsdebugx(3, "Fixing Report Descriptor: ActivePower "
++			"(ReportID 0x%02x) declares the PDC power Unit 0x%08lx "
++			"with UnitExp %d, but NUT normalizes that Unit against "
++			"UnitExp %d (see HIDUnits in drivers/libhid.c), so "
++			"readings would be scaled by 1e%d. Setting UnitExp = %d.",
++			pData->ReportID,
++			(unsigned long)pData->Unit,
++			(int)pData->UnitExp,
++			TRIPPLITE_HID_POWER_UNIT_EXPO,
++			(int)pData->UnitExp - TRIPPLITE_HID_POWER_UNIT_EXPO,
++			TRIPPLITE_HID_POWER_UNIT_EXPO);
++
++		pData->UnitExp = TRIPPLITE_HID_POWER_UNIT_EXPO;
++		retval = 1;
++	}
++
++	if (!retval) {
++		upsdebugx(3, "Report Descriptor: no ActivePower item "
++			"needed a Unit Exponent fix");
++	}
++
++	return retval;
++}
++
+ subdriver_t tripplite_subdriver = {
+ 	TRIPPLITE_HID_VERSION,
+ 	tripplite_claim,
+@@ -564,5 +640,5 @@ subdriver_t tripplite_subdriver = {
+ 	tripplite_format_model,
+ 	tripplite_format_mfr,
+ 	tripplite_format_serial,
+-	fix_report_desc,
++	tripplite_fix_report_desc,
+ };

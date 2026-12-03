@@ -1,9 +1,13 @@
 # Contributor: Valery Kartel <valery.kartel@gmail.com>
 # Contributor: Kozak Ivan <kozak-iv@yandex.ru>
 # Maintainer: Jordan Rodgers <com6056@gmail.com>
+#
+# Fork of alpine/aports community/nut at c423c1af35fe0e07af5acdf9ee70ebc26ada9545.
+# Changes: pkgrel 1 -> 101 (100 + Alpine's pkgrel) and a backport of
+# networkupstools/nut@1be2ec44d7 (nut-2.8.5-tripplite-realpower.patch).
 pkgname=nut
 pkgver=2.8.5
-pkgrel=1
+pkgrel=101
 pkgdesc="Network UPS tools"
 url="https://networkupstools.org/"
 arch="all"
@@ -19,6 +23,7 @@ source="https://networkupstools.org/source/${pkgver%.*}/nut-$pkgver.tar.gz
 	powerfail.initd
 	upsd.initd
 	upsmon.initd
+	nut-2.8.5-tripplite-realpower.patch
 	"
 
 prepare() {
@@ -96,4 +101,5 @@ sha512sums="
 c32f693e9882602f847b714d2837172b18c0b2fb78cbbf95c0af43a59b3213e3241327890ae038573a9de114ab33bb43d69796c4683b5120ca49cd3174dd5f2d  powerfail.initd
 edb2224540860ccf569b903802cc428e267bf372b864c8e51c211e1b7fa3e6d27e83a8089047a7de5d2ad86e2e2fbadaaf15f3cbc27ee8bc84d6ebfb335b6010  upsd.initd
 4e58b8fbed2cb2ebe173e2201728957d5755afa529f47bac919e98de502015b80cb42767574244f04aa09b82c2a136a7fe6227c02a1d62a094f0062e90a16e35  upsmon.initd
+22dcaaf7a5438ec2d7387b668840e910e464b52afbc9926c5a99c0ada11a49c74999d527895b7d5430e05a2a6e0a7ff1982dc7e2a7f9127b095a35a7b28a72cc  nut-2.8.5-tripplite-realpower.patch
 "

@@ -1,0 +1,99 @@
+# Contributor: Valery Kartel <valery.kartel@gmail.com>
+# Contributor: Kozak Ivan <kozak-iv@yandex.ru>
+# Maintainer: Jordan Rodgers <com6056@gmail.com>
+pkgname=nut
+pkgver=2.8.5
+pkgrel=1
+pkgdesc="Network UPS tools"
+url="https://networkupstools.org/"
+arch="all"
+license="GPL-2.0-or-later"
+depends="hidapi udev udev-init-scripts-openrc"
+depends_dev="openssl-dev>3 libmodbus-dev libusb-dev net-snmp-dev neon-dev nss-dev"
+makedepends="$depends_dev libtool autoconf automake"
+pkgusers=$pkgname
+pkggroups=$pkgname
+install="$pkgname.pre-install"
+subpackages="$pkgname-doc $pkgname-dev $pkgname-bash-completion $pkgname-openrc $pkgname-udev"
+source="https://networkupstools.org/source/${pkgver%.*}/nut-$pkgver.tar.gz
+	powerfail.initd
+	upsd.initd
+	upsmon.initd
+	"
+
+prepare() {
+	default_prepare
+
+	# fix version
+	git init .
+	git config user.name "abc"
+	git config user.email "a@a"
+	git add configure.ac
+	git commit -m "$pkgver"
+	git tag "$pkgver"
+
+	autoreconf -fi
+}
+
+build() {
+	CFLAGS="$CFLAGS -flto=auto" \
+	./configure \
+		--build=$CBUILD \
+		--host=$CHOST \
+		--prefix=/usr \
+		--libexecdir=/usr/lib/nut \
+		--without-wrap \
+		--with-user=$pkgname \
+		--with-group=$pkgname \
+		--disable-static \
+		--with-serial \
+		--with-usb \
+		--without-avahi \
+		--with-snmp \
+		--with-modbus \
+		--with-neon \
+		--without-powerman \
+		--without-ipmi \
+		--without-freeipmi \
+		--with-libltdl \
+		--without-cgi \
+		--with-drvpath=/usr/lib/nut \
+		--datadir=/usr/share/nut \
+		--sysconfdir=/etc/nut \
+		--with-statepath=/var/run/nut \
+		--with-altpidpath=/var/run/nut \
+		--with-udev-dir=/usr/lib/udev \
+		--with-nss \
+		--with-openssl
+	make
+}
+
+check() {
+	make check
+}
+
+package() {
+	make DESTDIR="$pkgdir" install
+	install -Dm755 "$srcdir"/powerfail.initd "$pkgdir"/etc/init.d/nut-powerfail
+	install -Dm755 "$srcdir"/upsd.initd "$pkgdir"/etc/init.d/nut-upsd
+	install -Dm755 "$srcdir"/upsmon.initd "$pkgdir"/etc/init.d/nut-upsmon
+	install -Dm644 "$builddir"/scripts/logrotate/nutlogd "$pkgdir"/etc/logrotate.d/$pkgname
+	install -d -o $pkgname -g $pkgname "$pkgdir"/var/lib/$pkgname
+
+	install -D -m644 "$builddir"/scripts/misc/nut.bash_completion \
+		"$pkgdir"/usr/share/bash-completion/completions/$pkgname.bash
+
+	local file;
+	for file in "$pkgdir"/etc/nut/*.sample; do
+		chmod 640 $file
+		chown root:$pkgname $file
+		mv $file ${file%.sample}
+	done
+}
+
+sha512sums="
+9b1da12b88f86ab4413abf47317d553e22319f82b2719c2cd13b057591a4d21af1fc09296da40881713c91be333cf9f64bb9ae218af1270a3a92a001ad6e8066  nut-2.8.5.tar.gz
+c32f693e9882602f847b714d2837172b18c0b2fb78cbbf95c0af43a59b3213e3241327890ae038573a9de114ab33bb43d69796c4683b5120ca49cd3174dd5f2d  powerfail.initd
+edb2224540860ccf569b903802cc428e267bf372b864c8e51c211e1b7fa3e6d27e83a8089047a7de5d2ad86e2e2fbadaaf15f3cbc27ee8bc84d6ebfb335b6010  upsd.initd
+4e58b8fbed2cb2ebe173e2201728957d5755afa529f47bac919e98de502015b80cb42767574244f04aa09b82c2a136a7fe6227c02a1d62a094f0062e90a16e35  upsmon.initd
+"

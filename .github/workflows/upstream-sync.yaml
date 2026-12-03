@@ -1,0 +1,98 @@
+name: Upstream sync
+
+# Re-splits images/nut-upsd out of instantlinux/docker-tools and, if upstream
+# has new commits, opens a PR that merges them into main. The split is
+# deterministic, so upstream commits keep the same SHAs as in main's history.
+# Merge these PRs with a merge commit: squash or rebase would break that.
+
+on:
+  schedule:
+    - cron: "17 6 * * 1" # Mondays
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: upstream-sync
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      actions: write # start build.yaml on the sync branch
+      contents: write
+      pull-requests: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      BRANCH: upstream-sync
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Split upstream
+        run: |
+          git clone --quiet --single-branch --branch main \
+            https://github.com/instantlinux/docker-tools.git "$RUNNER_TEMP/docker-tools"
+          cd "$RUNNER_TEMP/docker-tools"
+          FILTER_BRANCH_SQUELCH_WARNING=1 git filter-branch --prune-empty \
+            --subdirectory-filter images/nut-upsd -- main > /dev/null
+          cd "$GITHUB_WORKSPACE"
+          git fetch --quiet "$RUNNER_TEMP/docker-tools" main:refs/remotes/upstream/main
+          echo "upstream: $(git log -1 --format='%h %s' upstream/main)"
+
+      - name: Merge and open a PR
+        run: |
+          if git merge-base --is-ancestor upstream/main HEAD; then
+            echo "main already contains upstream."
+            exit 0
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          new_commits=$(git log --oneline HEAD..upstream/main)
+
+          git switch --quiet -c "$BRANCH"
+          if git merge --no-ff --no-edit -m "Merge upstream instantlinux/nut-upsd" upstream/main; then
+            conflicts=""
+          else
+            # Leave the conflicts for a person: push upstream's branch as is.
+            git merge --abort
+            git reset --quiet --hard upstream/main
+            conflicts="yes"
+          fi
+          git push --quiet --force origin "HEAD:refs/heads/$BRANCH"
+
+          body_file=$(mktemp)
+          {
+            echo "New upstream commits in \`images/nut-upsd\`:"
+            echo
+            echo '```'
+            echo "$new_commits"
+            echo '```'
+            echo
+            if [ -n "$conflicts" ]; then
+              echo "**This doesn't merge cleanly.** The branch holds upstream only. Merge it into main locally and resolve the conflicts. If upstream changed \`ARG NUT_VERSION\`, update \`apk/\` to the matching Alpine packaging and reapply the patch, or retire the fork if that version already contains networkupstools/nut@1be2ec44d7."
+            else
+              echo "Merged cleanly. The Build workflow was started on this branch; its result shows on this PR's head commit."
+              echo
+              echo "If upstream changed the runtime \`FROM\`, update the \`nut-apk\` stage's \`FROM\` to match before merging: the package must be built on the same Alpine release it's installed on."
+            fi
+            echo
+            echo "Merge with a **merge commit**, not squash or rebase, so later syncs keep merging cleanly."
+          } > "$body_file"
+
+          if [ "$(gh pr list --head "$BRANCH" --state open --json number --jq length)" -eq 0 ]; then
+            gh pr create --head "$BRANCH" --base main \
+              --title "Sync upstream instantlinux/nut-upsd" --body-file "$body_file"
+          else
+            gh pr edit "$BRANCH" --body-file "$body_file"
+          fi
+
+          # PRs opened with GITHUB_TOKEN don't trigger pull_request runs, but
+          # workflow_dispatch does run.
+          if [ -z "$conflicts" ]; then
+            gh workflow run build.yaml --ref "$BRANCH"
+          fi

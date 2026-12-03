@@ -4,7 +4,7 @@ on:
   pull_request:
   push:
     branches: [main]
-  workflow_dispatch:
+  workflow_dispatch: # also started by upstream-sync.yaml, whose PRs get no pull_request run
 
 permissions:
   contents: read
